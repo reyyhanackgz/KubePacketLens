@@ -1,0 +1,25 @@
+apiVersion: crd.antrea.io/v1alpha1
+kind: PacketCapture
+metadata:
+  name: baseline-http
+spec:
+  timeout: 60
+  captureConfig:
+    firstN:
+      number: 20
+  source:
+    pod:
+      namespace: network-lab
+      name: client
+  destination:
+    pod:
+      namespace: network-lab
+      name: server
+  direction: Both
+  capturePoint: Source
+  packet:
+    ipFamily: IPv4
+    protocol: TCP
+    transportHeader:
+      tcp:
+        dstPort: 80

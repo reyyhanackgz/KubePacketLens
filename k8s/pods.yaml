@@ -1,0 +1,28 @@
+apiVersion: v1
+kind: Pod
+metadata:
+  name: client
+  namespace: network-lab
+  labels:
+    app: client
+spec:
+  nodeName: antrea-lab-worker
+  containers:
+    - name: client
+      image: busybox:1.37
+      command: ["sleep", "infinity"]
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: server
+  namespace: network-lab
+  labels:
+    app: server
+spec:
+  nodeName: antrea-lab-worker2
+  containers:
+    - name: server
+      image: nginx:alpine
+      ports:
+        - containerPort: 80

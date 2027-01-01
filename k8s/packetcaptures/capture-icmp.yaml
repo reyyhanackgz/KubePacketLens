@@ -1,0 +1,27 @@
+apiVersion: crd.antrea.io/v1alpha1
+kind: PacketCapture
+metadata:
+  name: icmp-unreachable
+spec:
+  timeout: 60
+  captureConfig:
+    firstN:
+      number: 1
+  source:
+    pod:
+      namespace: network-lab
+      name: client
+  destination:
+    pod:
+      namespace: network-lab
+      name: server
+  direction: DestinationToSource
+  capturePoint: Source
+  packet:
+    ipFamily: IPv4
+    protocol: ICMP
+    transportHeader:
+      icmp:
+        messages:
+          - type: icmp-unreach
+            code: 3
