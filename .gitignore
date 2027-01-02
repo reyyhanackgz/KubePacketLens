@@ -7,3 +7,6 @@ __pycache__/
 *.log
 antrea.yml
 
+
+local-captures/
+report.json

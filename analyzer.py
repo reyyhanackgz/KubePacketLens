@@ -5,7 +5,7 @@ import sys
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
-from scapy.all import ICMP, IP, TCP, rdpcap
+from scapy.all import ICMP, IP, IPv6, TCP, rdpcap
 from scapy.error import Scapy_Exception
 
 from flows import group_flows
@@ -20,6 +20,9 @@ class PacketStats:
     fin: int = 0
     icmp_unreachable: int = 0
     icmp_port_unreachable: int = 0
+    icmp_admin_prohibited: int = 0
+    icmp_fragmentation_needed: int = 0
+    reset_after_handshake: bool = False
 
 
 class CaptureError(Exception):
@@ -63,20 +66,59 @@ def load_packets(filename):
 def analyze_packets(packets):
     stats = PacketStats()
 
+    client = None
+    server = None
+    client_ack = None
+    server_ack = None
+    established = False
+
     for packet in packets:
         stats.total += 1
 
-        if TCP in packet:
-            flags = packet[TCP].flags
+        if IP in packet and isinstance(packet[IP].payload, TCP):
+            ip = packet[IP]
+            tcp = ip.payload
+            flags = tcp.flags
+
+            src = (ip.src, tcp.sport)
+            dst = (ip.dst, tcp.dport)
 
             if flags.S and not flags.A:
                 stats.syn += 1
+                client = src
+                server = dst
+                client_ack = (tcp.seq + 1) % (2**32)
+                server_ack = None
+                established = False
 
             if flags.S and flags.A:
                 stats.syn_ack += 1
 
+                if (
+                    src == server
+                    and dst == client
+                    and tcp.ack == client_ack
+                ):
+                    server_ack = (tcp.seq + 1) % (2**32)
+
+            if (
+                flags.A
+                and not flags.S
+                and not flags.R
+                and src == client
+                and dst == server
+                and tcp.seq == client_ack
+                and tcp.ack == server_ack
+            ):
+                established = True
+
             if flags.R:
                 stats.rst += 1
+
+                if established:
+                    stats.reset_after_handshake = True
+
+                established = False
 
             if flags.F:
                 stats.fin += 1
@@ -90,21 +132,54 @@ def analyze_packets(packets):
                 if icmp.code == 3:
                     stats.icmp_port_unreachable += 1
 
+                elif icmp.code == 4:
+                    stats.icmp_fragmentation_needed += 1
+
+                elif icmp.code == 13:
+                    stats.icmp_admin_prohibited += 1
+
     return stats
 
 
 def diagnose(stats):
-    if stats.icmp_port_unreachable > 0:
-        return (
-            "[!] ICMP Port Unreachable detected\n"
-            "Possible cause: Closed destination port"
+    if stats.icmp_unreachable:
+        messages = []
+
+        if stats.icmp_port_unreachable:
+            messages.append(
+                "[!] ICMP Port Unreachable detected\n"
+                "Possible cause: Closed destination port"
+            )
+
+        if stats.icmp_admin_prohibited:
+            messages.append(
+                "[!] ICMP Communication Administratively Prohibited "
+                "(code 13)\n"
+                "Check firewall rules and network policies"
+            )
+
+        if stats.icmp_fragmentation_needed:
+            messages.append(
+                "[!] ICMP Fragmentation Needed (code 4)\n"
+                "Check path MTU and the Don't Fragment flag"
+            )
+
+        known = (
+            stats.icmp_port_unreachable
+            + stats.icmp_admin_prohibited
+            + stats.icmp_fragmentation_needed
         )
 
-    if stats.icmp_unreachable > 0:
-        return (
-            "[!] ICMP Destination Unreachable detected\n"
-            "Check network connectivity and routing"
-        )
+        if stats.icmp_unreachable > known:
+            messages.append(
+                "[!] ICMP Destination Unreachable detected\n"
+                "Check network connectivity and routing"
+            )
+
+        return "\n".join(messages)
+
+    if stats.reset_after_handshake:
+        return "[!] TCP connection established, then reset"
 
     if stats.rst > 0 and stats.syn > 0 and stats.syn_ack == 0:
         return (
@@ -130,11 +205,26 @@ def diagnose(stats):
 
 
 def build_report(packets):
-    flows = group_flows(packets)
+    supported = []
+    skipped_ipv6 = 0
+
+    for packet in packets:
+        layer = packet
+
+        while layer and not isinstance(layer, (IP, IPv6)):
+            layer = layer.payload
+
+        if isinstance(layer, IPv6):
+            skipped_ipv6 += 1
+        else:
+            supported.append(packet)
+
+    flows = group_flows(supported)
 
     report = {
         "total_packets": len(packets),
         "total_flows": len(flows),
+        "skipped_ipv6": skipped_ipv6,
         "flows": [],
         "icmp": None,
     }
@@ -161,7 +251,7 @@ def build_report(packets):
         report["flows"].append(flow_report)
 
     icmp_packets = [
-        packet for packet in packets if ICMP in packet
+        packet for packet in supported if ICMP in packet
     ]
 
     if icmp_packets:
@@ -197,6 +287,12 @@ def print_report(stats, diagnosis):
 def print_text_report(report):
     print(f"Total packets: {report['total_packets']}")
     print(f"Total flows: {report['total_flows']}")
+
+    if report["skipped_ipv6"]:
+        print(
+            f"[WARN] Skipped IPv6 packets: "
+            f"{report['skipped_ipv6']}"
+        )
 
     for flow in report["flows"]:
         print("\n" + "=" * 45)
